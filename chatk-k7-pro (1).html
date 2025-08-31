@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ChatK - K-7 Pro (Local + LLM)</title>
+  <style>
+    :root{
+      --bg:#f4f4f4; --paper:#ffffff; --ink:#111; --muted:#666;
+      --brand:#222; --accent:#333; --accent-2:#555;
+      --chip-user:#d1e7dd; --chip-bot:#e2e3e5; --warn-bg:#f8d7da; --warn-fg:#721c24;
+    }
+    *{box-sizing:border-box}
+    html,body{height:100%}
+    body{
+      margin:0; font-family:Arial,Helvetica,sans-serif; background:var(--bg);
+      color:var(--ink); display:flex; flex-direction:column;
+    }
+    header{background:var(--brand); color:#fff; padding:12px; text-align:center}
+    header h1{margin:0; font-size:20px}
+    header p{margin:2px 0 0; font-size:12px; opacity:.9}
+    #topbar{
+      display:flex; align-items:center; justify-content:space-between; gap:8px;
+      padding:8px 10px; background:#1a1a1a; color:#fff;
+    }
+    #notice{font-size:13px; text-align:center; padding:6px; background:var(--warn-bg); color:var(--warn-fg)}
+    #chat-box{
+      flex:1; padding:12px; overflow-y:auto; background:var(--paper);
+      display:flex; flex-direction:column; gap:6px;
+    }
+    .msg{max-width:85%; padding:10px 12px; border-radius:12px; word-wrap:break-word; font-size:15px; line-height:1.35}
+    .user{align-self:flex-end; background:var(--chip-user)}
+    .bot{align-self:flex-start; background:var(--chip-bot)}
+    #input-area{display:flex; gap:8px; padding:10px; background:#eee; position:sticky; bottom:0}
+    #user-input{flex:1; padding:12px; border:1px solid #ccc; border-radius:8px; font-size:16px}
+    button{border:none; border-radius:8px; padding:12px 14px; background:var(--accent); color:#fff; font-size:15px}
+    button:disabled{opacity:.6}
+    button:hover{background:var(--accent-2)}
+    #gear{background:#444}
+    #clear{background:#6b7280}
+    /* Modal */
+    .modal{position:fixed; inset:0; background:rgba(0,0,0,.45); display:none; align-items:center; justify-content:center; padding:18px}
+    .modal .card{background:#fff; width:min(520px,100%); border-radius:14px; padding:16px; box-shadow:0 10px 30px rgba(0,0,0,.15)}
+    .row{display:flex; gap:10px; margin:8px 0}
+    .row label{width:120px; font-size:14px; color:#333}
+    .row input, .row select{flex:1; padding:10px; border:1px solid #ccc; border-radius:8px; font-size:14px; direction:ltr}
+    .muted{color:var(--muted); font-size:12px}
+    .badge{font-size:11px; background:#eef2ff; padding:2px 6px; border-radius:999px; color:#334155}
+    @media (max-width:600px){
+      header h1{font-size:18px}
+      .msg{font-size:14px}
+      #user-input{font-size:15px}
+      button{font-size:14px}
+      .row label{width:100px}
+    }
+  </style>
+</head>
+<body>
+  <div id="topbar">
+    <div>⚙️ <span class="badge">K-7 Pro</span></div>
+    <div style="display:flex; gap:8px">
+      <button id="gear" title="הגדרות (חיבור ל-LLM)">הגדרות</button>
+      <button id="clear" title="ניקוי הצ'אט">נקה</button>
+    </div>
+  </div>
+  <header>
+    <h1>ChatK (K-7)</h1>
+    <p>ChatK is of the L Gamest company · 100% Free</p>
+  </header>
+  <div id="notice">⚠ ChatK יכול לטעות. אפשר לחבר אותו למנוע חכם חיצוני דרך ההגדרות.</div>
+  <div id="chat-box"></div>
+  <div id="input-area">
+    <input type="text" id="user-input" placeholder="הקלד/י הודעה... (לדוגמה: מה זה קובץ APK?)" />
+    <button id="send">Send</button>
+  </div>
+
+  <!-- Settings modal -->
+  <div id="settings" class="modal" role="dialog" aria-modal="true" aria-label="הגדרות">
+    <div class="card">
+      <h3 style="margin:0 0 8px">הגדרות מנוע חיצוני (לא חובה)</h3>
+      <p class="muted">אפשרות לחבר לשרת LLM תואם OpenAI API. אם לא מוגדר – נעבוד במצב לוקלי "חכם בסיסי".</p>
+      <div class="row"><label>Endpoint URL</label><input id="endpoint" placeholder="https://YOUR-LLM-ENDPOINT/v1/chat/completions" /></div>
+      <div class="row"><label>API Key</label><input id="apikey" placeholder="sk-xxxxxxxx" /></div>
+      <div class="row"><label>Model</label><input id="model" value="gpt-3.5-turbo" /></div>
+      <div class="muted">הנתונים נשמרים מקומית בדפדפן (localStorage). יתכן שתידרש פרוקסי בגלל CORS.</div>
+      <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:12px">
+        <button id="save">שמור</button>
+        <button id="close">סגור</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const chatBox = document.getElementById("chat-box");
+    const input   = document.getElementById("user-input");
+    const sendBtn = document.getElementById("send");
+
+    // UI helpers
+    function addMessage(text, sender="bot"){
+      const msg = document.createElement("div");
+      msg.className = "msg " + sender;
+      msg.textContent = text;
+      chatBox.appendChild(msg);
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+
+    // Basic tech knowledge base (Hebrew). Keys are lowercase keywords.
+    const knowledgeBase = {
+      "apk": "קובץ APK הוא חבילת התקנה לאנדרואיד. מתקינים אותו כמו אפליקציה מחנות, רק ידנית.",
+      "html": "HTML היא שפת תגיות שמגדירה את מבנה הדף (כותרות, פסקאות, תמונות, קישורים).",
+      "css": "CSS אחראית לעיצוב: צבעים, גדלים, מיקומים, רספונסיביות.",
+      "javascript": "JavaScript מוסיפה התנהגות ואינטראקטיביות לדפים (כפתורים, טפסים, צ'אט).",
+      "json": "JSON הוא פורמט קל משקל לייצוג נתונים בצורה של מפתח-ערך (טקסט).",
+      "api": "API הוא ממשק שמאפשר לתוכנות לדבר אחת עם השנייה ולהעביר נתונים.",
+      "http": "HTTP הוא פרוטוקול תקשורת לרשת. HTTPS מוסיף הצפנה ואימות.",
+      "url": "URL הוא כתובת משאב באינטרנט (לדוגמה: https://example.com/page).",
+      "domain": "דומיין הוא שם קליט לאתר (example.com) שמצביע לכתובת IP.",
+      "ip": "כתובת IP מזהה מכשיר ברשת. IPv4 הוא בפורמט כמו 192.168.1.10.",
+      "dns": "DNS מתרגם שמות דומיין לכתובות IP כדי שהדפדפן יוכל להתחבר.",
+      "wifi": "Wi‑Fi הוא חיבור רשת אלחוטי. הראוטר משדר, המכשיר מתחבר עם סיסמה.",
+      "bluetooth": "Bluetooth מחבר מכשירים קרובים להעברת קול/נתונים בצריכת אנרגיה נמוכה.",
+      "nfc": "NFC היא תקשורת לטווח קצר מאוד. שימושי לתשלומים ומעבר נתונים מהיר.",
+      "cpu": "CPU הוא המעבד המרכזי שמבצע פקודות. מהירות ומספר ליבות משפיעים על ביצועים.",
+      "gpu": "GPU הוא מעבד גרפי שמבצע עיבוד מקבילי – משחקים, וידאו ו-AI.",
+      "ram": "RAM הוא זיכרון עבודה זמני ומהיר. יותר RAM = יותר אפליקציות פתוחות בלי האטות.",
+      "rom": "במובייל מתכוונים לאחסון קבוע של המכשיר (כמו 128GB).",
+      "ssd": "SSD הוא אמצעי אחסון מהיר ושקט יותר מ-HDD מכני.",
+      "android": "Android היא מערכת ההפעלה של גוגל למובייל. מאפשרת התקנת APK וחנויות שונות.",
+      "ios": "iOS היא מערכת ההפעלה של אפל. התקנה רק דרך ה-App Store (לרוב).",
+      "windows": "Windows היא מערכת ההפעלה הנפוצה למחשבים אישיים של מיקרוסופט.",
+      "linux": "Linux היא מערכת הפעלה חופשית עם הפצות רבות (Ubuntu, Debian וכו').",
+      "macos": "macOS היא מערכת ההפעלה של מחשבי Apple.",
+      "browser": "דפדפן מציג אתרי אינטרנט (Chrome, Edge, Firefox, Safari).",
+      "cookie": "Cookie הוא קובץ קטן שהאתר שומר בדפדפן לשמירת מצב והעדפות.",
+      "cache": "Cache הוא זיכרון ביניים לשמירת קבצים כדי לטעון דפים מהר יותר.",
+      "vpn": "VPN מצפין תעבורה ומנתב דרך שרת ביניים. טוב לפרטיות ולגישה אזורית.",
+      "cloud": "ענן הוא שרתים של ספקית (כמו אחסון/שרתים/בסיס נתונים) לפי שימוש.",
+      "ai": "בינה מלאכותית = מודלים שלומדים מדוגמאות כדי לחזות/לשוחח/לסווג ועוד.",
+      "llm": "LLM הוא מודל שפה גדול שמייצר טקסט ומשיב לשאלות על בסיס דוגמאות.",
+      "prompt": "Prompt הוא הטקסט שאתה נותן למודל כדי לקבל תשובה ספציפית.",
+      "token": "Token הוא יחידת טקסט קטנה שמודלי שפה עובדים איתה (מילים/חלקי מילים).",
+      "binary": "בינארי הוא ייצוג נתונים בביטים 0/1. כל קובץ בסוף הוא סדרה של ביטים.",
+      "byte": "Byte הוא 8 ביטים. KB≈1024B, MB≈1024KB, GB≈1024MB.",
+      "4g": "4G / LTE הוא דור תקשורת סלולרי. 5G מהיר יותר ובעל שיהוי נמוך.",
+      "5g": "5G מהיר יותר מ-4G ומאפשר רוחב פס גבוה וזמן תגובה קצר.",
+      "usb": "USB הוא חיבור נתונים/טעינה. יש סוגים: A, Micro‑USB, USB‑C.",
+      "hdmi": "HDMI מעביר וידאו+אודיו מהתקן למסך/טלוויזיה.",
+      "qr": "קוד QR הוא קוד דו‑ממדי לסריקה מהירה עם מצלמה.",
+      "barcode": "ברקוד הוא קוד חד‑ממדי לזיהוי מוצר. סורקים בקופה/מכשיר.",
+      "sql": "SQL היא שפה לניהול נתונים בבסיסי נתונים יחסיים (SELECT, INSERT...).",
+      "database": "מסד נתונים שומר מידע בצורה מאורגנת כדי לאפשר חיפוש ועדכון יעילים.",
+      "server": "שרת הוא מחשב שמספק שירותים/נתונים ללקוחות (Clients) דרך הרשת.",
+      "client": "לקוח הוא האפליקציה של המשתמש שמתחברת לשרת לקבלת שירות.",
+      "frontend": "Frontend הוא החלק שנראה בדפדפן/אפליקציה. Backend זה השרת והלוגיקה מאחור."
+    };
+
+    const randomFallbacks = [
+      "אשמח לשאלה טכנולוגית ספציפית, למשל: \"מה זה APK\" או \"איך עובד Wi‑Fi\".",
+      "לא בטוח לגבי זה. נסה לשאול \"מה זה ...\" בנושא טכנולוגי.",
+      "בוא נחדד: איזה תחום מעניין אותך? חומרה, אינטרנט, מובייל או תכנות?",
+      "אפשר גם לכתוב: Search the web ... כדי לדמות חיפוש."
+    ];
+
+    // Extract "topic" from phrases like "מה זה ... ?"
+    function extractTopic(text){
+      const t = text.toLowerCase().trim();
+      // Normalize Hebrew punctuation and quotes
+      const cleaned = t.replace(/[\"'״׳?!.]/g, " ").replace(/\s+/g," ").trim();
+      // Look for 'מה זה ...'
+      const m = cleaned.match(/מה זה ([^?]+)$/);
+      if(m && m[1]) return m[1].trim();
+      return null;
+    }
+
+    function findAnswer(text){
+      const topic = extractTopic(text);
+      let query = (topic || text).toLowerCase();
+
+      // try exact keyword hit
+      for(const key of Object.keys(knowledgeBase)){
+        if(query.includes(key)) return knowledgeBase[key];
+      }
+      return null;
+    }
+
+    // Optional: external LLM connector (OpenAI-compatible)
+    function getSettings(){
+      return {
+        endpoint: localStorage.getItem("k7:endpoint") || "",
+        apikey:   localStorage.getItem("k7:apikey")   || "",
+        model:    localStorage.getItem("k7:model")    || "gpt-3.5-turbo"
+      };
+    }
+
+    async function askLLM(userText){
+      const {endpoint, apikey, model} = getSettings();
+      if(!endpoint || !apikey) return null; // not configured
+
+      try{
+        const res = await fetch(endpoint, {
+          method:"POST",
+          headers:{
+            "Content-Type":"application/json",
+            "Authorization":"Bearer " + apikey
+          },
+          body: JSON.stringify({
+            model,
+            messages: [{role:"system", content:"אתה מסביר טכנולוגיה בעברית בפשטות ובקצרה."},
+                       {role:"user", content:userText}],
+            temperature: 0.4
+          })
+        });
+        if(!res.ok){
+          throw new Error("HTTP " + res.status);
+        }
+        const data = await res.json();
+        // Try OpenAI-style response
+        const reply = data?.choices?.[0]?.message?.content;
+        return reply || null;
+      }catch(err){
+        console.warn("LLM error:", err);
+        return null;
+      }
+    }
+
+    async function handleMessage(){
+      const text = input.value.trim();
+      if(!text) return;
+      addMessage(text, "user");
+      input.value = "";
+      sendBtn.disabled = true;
+
+      // 1) Commands
+      if(text.toLowerCase().startsWith("search the web")){
+        const query = text.replace(/search the web/gi,"").trim();
+        if(!query){ addMessage("אנא כתוב מה לחפש.", "bot"); sendBtn.disabled=false; return; }
+        addMessage("🔎 מחפש ברשת (דמו): " + query, "bot");
+        setTimeout(()=>{
+          addMessage("תוצאות דמו עבור \""+query+"\":\n1) Example A\n2) Example B\n3) Example C","bot");
+          sendBtn.disabled=false;
+        }, 900);
+        return;
+      }
+
+      // 2) Try local knowledge
+      const local = findAnswer(text);
+      if(local){
+        setTimeout(()=>{
+          addMessage("🤖 " + local, "bot");
+          sendBtn.disabled=false;
+        }, 300);
+        return;
+      }
+
+      // 3) Try external LLM if configured
+      const llm = await askLLM(text);
+      if(llm){
+        addMessage(llm, "bot");
+        sendBtn.disabled=false;
+        return;
+      }
+
+      // 4) Fallback
+      const rnd = randomFallbacks[Math.floor(Math.random()*randomFallbacks.length)];
+      addMessage(rnd, "bot");
+      sendBtn.disabled=false;
+    }
+
+    // Wire events
+    sendBtn.addEventListener("click", handleMessage);
+    input.addEventListener("keypress", (e)=>{ if(e.key==="Enter") handleMessage(); });
+
+    // Clear chat
+    document.getElementById("clear").addEventListener("click", ()=>{
+      chatBox.innerHTML = "";
+      addMessage("ניקיתי את הצ'אט.", "bot");
+    });
+
+    // Settings modal logic
+    const modal   = document.getElementById("settings");
+    const gearBtn = document.getElementById("gear");
+    const saveBtn = document.getElementById("save");
+    const closeBtn= document.getElementById("close");
+    const endpointEl = document.getElementById("endpoint");
+    const apikeyEl   = document.getElementById("apikey");
+    const modelEl    = document.getElementById("model");
+
+    function openModal(){
+      const s = getSettings();
+      endpointEl.value = s.endpoint;
+      apikeyEl.value   = s.apikey;
+      modelEl.value    = s.model;
+      modal.style.display = "flex";
+    }
+    function closeModal(){ modal.style.display = "none"; }
+
+    gearBtn.addEventListener("click", openModal);
+    closeBtn.addEventListener("click", closeModal);
+    saveBtn.addEventListener("click", ()=>{
+      localStorage.setItem("k7:endpoint", endpointEl.value.trim());
+      localStorage.setItem("k7:apikey",   apikeyEl.value.trim());
+      localStorage.setItem("k7:model",    modelEl.value.trim() || "gpt-3.5-turbo");
+      addMessage("ההגדרות נשמרו מקומית. אם מתרחשת שגיאת CORS, ייתכן שתצטרך פרוקסי.", "bot");
+      closeModal();
+    });
+
+    // Greeting
+    addMessage("היי 👋 אני K-7. תשאל/י כל דבר על טכנולוגיה. אפשר גם \"מה זה ...?\" או לחיבור למנוע חכם – לחץ/י על ⚙️.", "bot");
+  </script>
+</body>
+</html>
